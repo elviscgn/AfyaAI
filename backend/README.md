@@ -37,6 +37,12 @@ The backend dynamically injects life-saving data based on the AI's assessment:
 * **MEDIUM:** Silently fetches a JSON list of nearby clinics for the frontend to display as cards.
 * **HIGH:** Emergency Override. Injects sirens, national hotlines, and immediate hospital locations into the text. The AI is forbidden from asking follow-up questions to avoid delaying care.
 
+Nearby-facility lookups use a five-minute in-memory cache keyed by rounded GPS
+coordinates. This avoids repeating the same Overpass request for nearby users
+without permanently storing precise location data. For high-severity responses,
+the clinic lookup and emergency-warning translation run concurrently so neither
+blocking network call holds up the other.
+
 ### 3. Multi-Lingual "Sandwich"
 
 Afya supports English, Zulu, Sotho, and Afrikaans.

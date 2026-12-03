@@ -1,5 +1,20 @@
+from copy import deepcopy
+from threading import RLock
+from typing import Any, Dict, List, Tuple
+
 import requests
-from typing import List, Dict, Any
+from cachetools import TTLCache
+
+
+CLINIC_CACHE_TTL_SECONDS = 300
+CLINIC_REQUEST_TIMEOUT_SECONDS = 12
+
+# Nearby results change slowly, while conversations commonly reuse the same
+# coordinates. Rounding to three decimals groups locations within roughly
+# 100 metres without persisting a user's exact GPS coordinates.
+_clinic_cache: TTLCache = TTLCache(maxsize=256, ttl=CLINIC_CACHE_TTL_SECONDS)
+_clinic_cache_lock = RLock()
+
 
 REGIONAL_HOTLINES = {
     "South Africa": {
@@ -22,12 +37,30 @@ REGIONAL_HOTLINES = {
     }
 }
 
+
+def _clinic_cache_key(lat: float, lon: float, radius_meters: int) -> Tuple[float, float, int]:
+    return (round(lat, 3), round(lon, 3), radius_meters)
+
+
+def clear_clinic_cache() -> None:
+    """Clear cached clinic results, primarily for tests and maintenance."""
+    with _clinic_cache_lock:
+        _clinic_cache.clear()
+
+
 def get_nearest_clinics(lat: float, lon: float, radius_meters: int = 5000) -> List[Dict[str, Any]]:
     """
     Queries the free OpenStreetMap Overpass API to find hospitals and clinics 
     within a specific radius of the user's GPS coordinates.
     """
-    overpass_url = "http://overpass-api.de/api/interpreter"
+    cache_key = _clinic_cache_key(lat, lon, radius_meters)
+    with _clinic_cache_lock:
+        cached_clinics = _clinic_cache.get(cache_key)
+
+    if cached_clinics is not None:
+        return deepcopy(cached_clinics)
+
+    overpass_url = "https://overpass-api.de/api/interpreter"
     overpass_query = f"""
     [out:json][timeout:10];
     (
@@ -38,7 +71,11 @@ def get_nearest_clinics(lat: float, lon: float, radius_meters: int = 5000) -> Li
     """
     
     try:
-        response = requests.post(overpass_url, data=overpass_query)
+        response = requests.post(
+            overpass_url,
+            data=overpass_query,
+            timeout=CLINIC_REQUEST_TIMEOUT_SECONDS,
+        )
         response.raise_for_status()
         data = response.json()
         
@@ -61,6 +98,9 @@ def get_nearest_clinics(lat: float, lon: float, radius_meters: int = 5000) -> Li
                 "longitude": element.get("lon")
             })
             
+        with _clinic_cache_lock:
+            _clinic_cache[cache_key] = deepcopy(clinics)
+
         return clinics
 
     except Exception as e:

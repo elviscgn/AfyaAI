@@ -1,7 +1,9 @@
+import asyncio
+import json
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException, File, UploadFile, Form
 from fastapi.concurrency import run_in_threadpool
-from typing import Optional
-import json
 
 from app.services.pdf_service import extract_text_from_pdf
 from app.schemas.request_models import ChatRequest, ChatResponse, CheckInRequest, CheckInResponse
@@ -67,16 +69,28 @@ async def chat_with_afya(request: ChatRequest):
             severity_level = parts[1].split("]")[0].strip().upper()
 
             if severity_level == "HIGH":
-                if request.latitude and request.longitude:
-                    found_clinics = get_nearest_clinics(request.latitude, request.longitude)
-                
                 # Emergency Warning Translation
                 warning_en = "Please visit a hospital or contact emergency services IMMEDIATELY."
-                translated_warning = await run_in_threadpool(
+                warning_translation = run_in_threadpool(
                     ai_client.translator.translate_from_english, 
                     warning_en, 
                     selected_language
                 )
+
+                # Clinic lookup and warning translation are independent network
+                # operations. Run them concurrently, and keep the blocking
+                # requests client outside FastAPI's event loop.
+                if request.latitude is not None and request.longitude is not None:
+                    found_clinics, translated_warning = await asyncio.gather(
+                        run_in_threadpool(
+                            get_nearest_clinics,
+                            request.latitude,
+                            request.longitude,
+                        ),
+                        warning_translation,
+                    )
+                else:
+                    translated_warning = await warning_translation
                 
                 ai_response_text += f"\n\n{translated_warning}"
                 for name, num in regional_numbers.items():
